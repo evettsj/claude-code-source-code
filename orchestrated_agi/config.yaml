@@ -1,0 +1,44 @@
+# OrchestratedAGI Configuration
+# All values can be overridden with environment variables prefixed with AGI_
+# Example: AGI_LLM__PROVIDER=openai overrides llm.provider
+#
+# API keys are read from standard env vars: ANTHROPIC_API_KEY, OPENAI_API_KEY, GROQ_API_KEY
+# You can also set them explicitly here (not recommended for production).
+
+llm:
+  provider: anthropic        # openai | anthropic | groq | ollama
+  model: claude-haiku-4-5-20251001  # fast and capable default; swap freely
+  temperature: 0.2           # lower = more deterministic reasoning
+  max_tokens: 4096
+  api_key: null              # null = read from ANTHROPIC_API_KEY / OPENAI_API_KEY env var
+  base_url: null             # required only for Ollama: http://localhost:11434
+
+memory:
+  working_memory_max_tokens: 8000   # tokens before scratchpad is auto-summarized
+  chroma_persist_dir: ./.agi_memory/chroma
+  sqlite_path: ./.agi_memory/episodic.db
+  embedding_model: all-MiniLM-L6-v2  # ~80MB, auto-downloaded on first run
+  top_k_recall: 5            # memories injected into context per task
+
+tools:
+  sandbox_dir: ./workspace   # all code execution and file I/O is confined here
+  code_timeout_seconds: 10
+  search_max_results: 5
+
+orchestrator:
+  max_react_steps: 15        # max Think/Act/Observe iterations per task
+  max_plan_depth: 3          # max sub-plan nesting depth
+  enable_self_improvement: true
+
+logging:
+  level: INFO                # DEBUG | INFO | WARNING | ERROR
+  log_file: null             # null = console only; set a path to also write to file
+
+server:
+  host: 127.0.0.1
+  port: 8000
+  reload: false
+
+evaluation:
+  parallel: false
+  timeout_seconds: 120

@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "orchestrated-agi"
+version = "0.1.0"
+description = "Modular Python AGI framework with hierarchical orchestration, persistent memory, and self-improvement"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "openai>=1.30.0,<2.0.0",
+    "anthropic>=0.28.0,<1.0.0",
+    "groq>=0.9.0,<1.0.0",
+    "httpx>=0.27.0,<1.0.0",
+    "pydantic>=2.7.0,<3.0.0",
+    "pydantic-settings>=2.3.0,<3.0.0",
+    "fastapi>=0.111.0,<1.0.0",
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+    "click>=8.1.7,<9.0.0",
+    "python-multipart>=0.0.9",
+    "chromadb>=0.5.0,<1.0.0",
+    "sentence-transformers>=3.0.0,<4.0.0",
+    "tiktoken>=0.7.0,<1.0.0",
+    "duckduckgo-search>=6.2.0,<7.0.0",
+    "jsonschema>=4.22.0,<5.0.0",
+    "pyyaml>=6.0.1,<7.0.0",
+    "tabulate>=0.9.0,<1.0.0",
+    "python-dateutil>=2.9.0,<3.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "pytest-asyncio>=0.23.0",
+    "pytest-mock>=3.14.0",
+]
+
+[project.scripts]
+agi = "orchestrated_agi.cli:cli"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["orchestrated_agi*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
