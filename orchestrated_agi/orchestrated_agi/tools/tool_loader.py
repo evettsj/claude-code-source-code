@@ -59,7 +59,14 @@ def load_persisted_tools(
             if execute_fn is None:
                 logger.warning("Persisted tool '%s' has no execute() function — skipping", name)
                 continue
-            registry.register_function(execute_fn, spec, overwrite=True)
+
+            # User code defines execute(params: dict); adapt to register_function's **kwargs convention.
+            _inner = execute_fn
+
+            async def _adapted(**kwargs):
+                return await _inner(kwargs)
+
+            registry.register_function(_adapted, spec, overwrite=True)
             loaded += 1
             logger.info("Reloaded persisted tool: '%s'", name)
         except Exception as e:

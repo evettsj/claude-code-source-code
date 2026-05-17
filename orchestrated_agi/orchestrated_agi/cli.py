@@ -2,9 +2,11 @@
 
 Usage:
     agi run "your task here"
+    agi run "task" --stream --show-cost --budget 0.50
     agi evaluate [--category math]
     agi distill
     agi memory-stats
+    agi cost-report
     agi tool-test web_search '{"query": "Python news"}'
     agi serve
 """
@@ -25,7 +27,33 @@ def _load_settings(config_path: str):
     return Settings.from_yaml(config_path)
 
 
-def _build_agent(settings):
+def _build_hooks(settings, cost_tracker=None):
+    """Build a HookRegistry from settings if hooks are enabled."""
+    if not settings.hooks.enabled:
+        return None
+
+    from .hooks import ApprovalHook, CostGuardHook, HookEvent, HookRegistry, LoggingHook
+
+    hooks = HookRegistry()
+
+    if settings.hooks.log_to_file:
+        lh = LoggingHook(log_path=settings.hooks.hooks_log_path)
+        for event in HookEvent:
+            hooks.register(event, lh)
+
+    if settings.hooks.require_approval_for:
+        ah = ApprovalHook(require_approval_for=settings.hooks.require_approval_for)
+        hooks.register(HookEvent.PRE_TOOL, ah)
+
+    if settings.hooks.budget_limit_usd is not None and cost_tracker is not None:
+        from .hooks import CostGuardHook
+        cg = CostGuardHook(budget_usd=settings.hooks.budget_limit_usd, cost_tracker=cost_tracker)
+        hooks.register(HookEvent.PRE_TOOL, cg)
+
+    return hooks
+
+
+def _build_agent(settings, hooks=None, stream_callback=None):
     """Construct a ManagerAgent from settings."""
     from .core.factory import get_provider
     from .memory.memory_manager import MemoryManager
@@ -38,6 +66,8 @@ def _build_agent(settings):
         memory_manager=memory,
         config=settings.orchestrator,
         sandbox_dir=settings.tools.sandbox_dir,
+        hooks=hooks,
+        stream_callback=stream_callback,
     )
 
 
@@ -59,18 +89,46 @@ def cli(ctx, config, verbose):
 @cli.command()
 @click.argument("task")
 @click.option("--verbose", "-v", is_flag=True, help="Print full step history")
+@click.option("--stream", is_flag=True, help="Stream LLM tokens to stdout in real-time")
+@click.option("--show-cost", is_flag=True, help="Print token usage and USD cost after run")
+@click.option("--budget", type=float, default=None, help="Hard budget limit in USD (stops if exceeded)")
 @click.pass_context
-def run(ctx, task, verbose):
+def run(ctx, task, verbose, stream, show_cost, budget):
     """Run a single task with the manager agent."""
     settings = ctx.obj["settings"]
-    agent = _build_agent(settings)
 
-    click.echo(f"\n🧠 Task: {task}\n{'─' * 60}")
+    cost_tracker = None
+    if show_cost or budget is not None:
+        from .cost_tracker import CostTracker
+        cost_tracker = CostTracker(default_model=settings.llm.model)
+
+    # Override budget from CLI flag
+    if budget is not None:
+        settings.hooks.enabled = True
+        settings.hooks.budget_limit_usd = budget
+
+    hooks = _build_hooks(settings, cost_tracker=cost_tracker)
+
+    stream_cb = None
+    if stream:
+        def stream_cb(token: str):
+            click.echo(token, nl=False)
+            sys.stdout.flush()
+
+    agent = _build_agent(settings, hooks=hooks, stream_callback=stream_cb)
+
+    click.echo(f"\nTask: {task}\n{'─' * 60}")
+    if stream:
+        click.echo("[Streaming enabled — tokens appear in real-time]\n")
 
     async def _run():
         return await agent.run(task)
 
-    state = asyncio.run(_run())
+    try:
+        state = asyncio.run(_run())
+    except Exception as e:
+        click.echo(f"\nError: {e}", err=True)
+        sys.exit(1)
 
     if verbose or ctx.obj.get("verbose"):
         click.echo("\n── Step History ──")
@@ -79,7 +137,10 @@ def run(ctx, task, verbose):
 
     click.echo(f"\n{'─' * 60}")
     click.echo(f"Status: {state.status.upper()}")
-    click.echo(f"\n📋 Answer:\n{state.final_answer or '(no answer)'}\n")
+    click.echo(f"\nAnswer:\n{state.final_answer or '(no answer)'}\n")
+
+    if show_cost and cost_tracker is not None:
+        click.echo(f"{cost_tracker.summary_line()}\n")
 
 
 @cli.command()
@@ -193,6 +254,22 @@ def tool_test(ctx, tool_name, params_json):
     if result.error:
         click.echo(f"Error: {result.error}")
     click.echo(f"\nOutput:\n{result.output}\n")
+
+
+@cli.command("cost-report")
+@click.option("--model", default=None, help="Filter by model name")
+@click.pass_context
+def cost_report(ctx, model):
+    """Show model pricing table and cost rates."""
+    from .cost_tracker import MODEL_COSTS
+    click.echo("\nModel Pricing (per 1M tokens, USD):\n")
+    click.echo(f"  {'Model':<40} {'Input':>8}  {'Output':>8}")
+    click.echo(f"  {'─' * 40} {'─' * 8}  {'─' * 8}")
+    for m, rates in MODEL_COSTS.items():
+        if model and model.lower() not in m.lower():
+            continue
+        click.echo(f"  {m:<40} ${rates['input']:>7.2f}  ${rates['output']:>7.2f}")
+    click.echo()
 
 
 @cli.command()

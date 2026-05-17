@@ -161,7 +161,13 @@ class ToolCreatorTool(Tool):
         if execute_fn is None:
             return ToolResult(success=False, output="", error="execute() function not found after compilation")
 
-        self._registry.register_function(execute_fn, spec, overwrite=overwrite)
+        # Adapt: user code defines execute(params: dict), but register_function calls fn(**params).
+        _inner = execute_fn
+
+        async def _adapted(**kwargs):
+            return await _inner(kwargs)
+
+        self._registry.register_function(_adapted, spec, overwrite=overwrite)
         logger.info("Registered new tool: '%s'", name)
 
         # ── Persist to disk ──────────────────────────────────────────────

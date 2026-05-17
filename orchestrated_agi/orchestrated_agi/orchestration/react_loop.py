@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from ..core.base import LLMProvider, Message, Role
 from ..memory.memory_manager import MemoryManager
 from ..settings import OrchestratorConfig
 from ..tools.registry import ToolRegistry
 from .models import AgentState, Plan, Step, StepType
+
+if TYPE_CHECKING:
+    from ..hooks import HookRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -76,11 +79,29 @@ class ReActLoop:
         tool_registry: ToolRegistry,
         memory_manager: MemoryManager,
         config: OrchestratorConfig,
+        hooks: "HookRegistry | None" = None,
+        stream_callback: Callable[[str], None] | None = None,
     ):
         self._llm = llm
         self._registry = tool_registry
         self._memory = memory_manager
         self._config = config
+        self._hooks = hooks
+        self._stream_callback = stream_callback
+
+    async def _think(self, messages: list[Message]) -> str:
+        """Call LLM, optionally streaming tokens to callback. Returns full content."""
+        if self._stream_callback is not None:
+            try:
+                buffer = []
+                async for token in self._llm.stream(messages):
+                    self._stream_callback(token)
+                    buffer.append(token)
+                return "".join(buffer)
+            except Exception:
+                pass  # fallback to complete() below
+        response = await self._llm.complete(messages)
+        return response.content
 
     async def run(
         self,
@@ -112,22 +133,38 @@ class ReActLoop:
         ))
 
         seen_actions: set[str] = set()
+        hook_base = {"agent_id": state.task[:40], "task": task}
+
+        if self._hooks:
+            from ..hooks import HookContext, HookEvent
+            await self._hooks.trigger(HookEvent.TASK_START, HookContext(
+                event=HookEvent.TASK_START, task=task,
+            ))
 
         for step_num in range(self._config.max_react_steps):
             # ── THINK ──
             await wm.maybe_summarize(self._llm)
             messages = wm.get_messages()
 
+            if self._stream_callback:
+                self._stream_callback(f"\n[Step {step_num + 1}] Thinking...")
+
             try:
-                response = await self._llm.complete(messages)
+                thought = await self._think(messages)
             except Exception as e:
                 logger.error("LLM error at step %d: %s", step_num, e)
                 state.status = "failed"
                 state.metadata["error"] = str(e)
                 return state
 
-            thought = response.content
             logger.debug("Step %d thought: %s...", step_num + 1, thought[:120])
+
+            if self._hooks:
+                from ..hooks import HookContext, HookEvent
+                await self._hooks.trigger(HookEvent.STEP_THINK, HookContext(
+                    event=HookEvent.STEP_THINK, task=task, step_num=step_num,
+                    metadata={"thought_preview": thought[:120]},
+                ))
 
             # ── CHECK FOR DONE ──
             final_answer = _parse_done(thought)
@@ -136,6 +173,12 @@ class ReActLoop:
                 state.final_answer = final_answer
                 state.status = "done"
                 logger.info("Task complete after %d steps.", step_num + 1)
+                if self._hooks:
+                    from ..hooks import HookContext, HookEvent
+                    await self._hooks.trigger(HookEvent.TASK_END, HookContext(
+                        event=HookEvent.TASK_END, task=task, step_num=step_num,
+                        metadata={"status": "done"},
+                    ))
                 return state
 
             # ── ACT ──
@@ -145,7 +188,6 @@ class ReActLoop:
                 action_key = f"{tool_name}:{json.dumps(params, sort_keys=True)}"
 
                 if action_key in seen_actions:
-                    # Prevent infinite loops
                     wm.add_message(Message(
                         role=Role.USER,
                         content="[System: You already tried that exact action. Try something different or provide your final answer.]",
@@ -161,8 +203,12 @@ class ReActLoop:
                     tool_params=params,
                 ))
 
+                if self._stream_callback:
+                    self._stream_callback(f"\n[Calling tool: {tool_name}]\n")
+
                 # ── OBSERVE ──
-                tool_result = await self._registry.execute(tool_name, params)
+                hook_ctx = {**hook_base, "step_num": step_num}
+                tool_result = await self._registry.execute(tool_name, params, _hook_ctx=hook_ctx)
                 observation = (
                     f"Tool '{tool_name}' returned:\n{tool_result.output}"
                     if tool_result.success
@@ -193,11 +239,17 @@ class ReActLoop:
             content="You have reached the step limit. Provide your best answer now using <done>...</done>.",
         ))
         try:
-            response = await self._llm.complete(wm.get_messages())
-            final_answer = _parse_done(response.content) or response.content
+            thought = await self._think(wm.get_messages())
+            final_answer = _parse_done(thought) or thought
         except Exception:
             final_answer = "Task could not be completed within the step limit."
 
         state.final_answer = final_answer
         state.status = "done"
+        if self._hooks:
+            from ..hooks import HookContext, HookEvent
+            await self._hooks.trigger(HookEvent.TASK_END, HookContext(
+                event=HookEvent.TASK_END, task=task,
+                metadata={"status": "done", "reason": "max_steps_exceeded"},
+            ))
         return state

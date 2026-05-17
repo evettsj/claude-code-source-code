@@ -87,6 +87,16 @@ class EvaluationConfig(BaseSettings):
     timeout_seconds: int = 120
 
 
+class HooksConfig(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="AGI_HOOKS__")
+
+    enabled: bool = False
+    log_to_file: bool = False
+    hooks_log_path: str = "logs/hooks.jsonl"
+    require_approval_for: list[str] = []
+    budget_limit_usd: Optional[float] = None
+
+
 class Settings:
     """Root settings object. Load via Settings.from_yaml(path)."""
 
@@ -99,6 +109,7 @@ class Settings:
         logging: LoggingConfig,
         server: ServerConfig,
         evaluation: EvaluationConfig,
+        hooks: HooksConfig | None = None,
     ):
         self.llm = llm
         self.memory = memory
@@ -107,6 +118,7 @@ class Settings:
         self.logging = logging
         self.server = server
         self.evaluation = evaluation
+        self.hooks = hooks or HooksConfig()
 
     @classmethod
     def from_yaml(cls, path: str | Path = "config.yaml") -> "Settings":
@@ -142,4 +154,5 @@ class Settings:
             logging=section("logging", LoggingConfig),
             server=section("server", ServerConfig),
             evaluation=section("evaluation", EvaluationConfig),
+            hooks=section("hooks", HooksConfig),
         )

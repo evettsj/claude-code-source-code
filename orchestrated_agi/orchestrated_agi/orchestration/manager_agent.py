@@ -13,6 +13,7 @@ import logging
 import re
 
 from ..core.base import LLMProvider, Message, Role
+from ..hooks import HookRegistry
 from ..memory.memory_manager import MemoryManager
 from ..settings import OrchestratorConfig
 from ..tools.calculator import CalculatorTool
@@ -68,17 +69,24 @@ class ManagerAgent(BaseAgent):
         memory_manager: MemoryManager | None = None,
         config: OrchestratorConfig | None = None,
         sandbox_dir: str = "./workspace",
+        hooks: HookRegistry | None = None,
+        stream_callback=None,
     ):
         if config is None:
             config = OrchestratorConfig()
 
         if tool_registry is None:
-            tool_registry = self._default_registry(sandbox_dir)
+            tool_registry = self._default_registry(sandbox_dir, hooks=hooks)
+        elif hooks is not None and tool_registry._hooks is None:
+            tool_registry._hooks = hooks
 
         if memory_manager is None:
             raise ValueError("MemoryManager must be provided to ManagerAgent.")
 
         super().__init__(llm, tool_registry, memory_manager, config, agent_id="manager")
+
+        self._hooks = hooks
+        self._stream_callback = stream_callback
 
         # Register tool_creator meta-tool (RATG) and reload any user-created tools
         self._register_ratg(tool_registry, memory_manager, sandbox_dir)
@@ -94,8 +102,8 @@ class ManagerAgent(BaseAgent):
     # ── Tool registration helpers ─────────────────────────────────────────────
 
     @staticmethod
-    def _default_registry(sandbox_dir: str = "./workspace") -> ToolRegistry:
-        registry = ToolRegistry()
+    def _default_registry(sandbox_dir: str = "./workspace", hooks: HookRegistry | None = None) -> ToolRegistry:
+        registry = ToolRegistry(hooks=hooks)
         registry.register(WebSearchTool())
         registry.register(CodeInterpreterTool(sandbox_dir=sandbox_dir))
         registry.register(FileSystemTool(sandbox_dir=sandbox_dir))
@@ -180,6 +188,12 @@ class ManagerAgent(BaseAgent):
                     type=StepType.DELEGATE,
                     content=f"→ {delegation.specialist_type}: {delegation.task}",
                 ))
+                if self._hooks:
+                    from ..hooks import HookContext, HookEvent
+                    await self._hooks.trigger(HookEvent.AGENT_SPAWN, HookContext(
+                        event=HookEvent.AGENT_SPAWN, task=delegation.task,
+                        metadata={"specialist_type": delegation.specialist_type},
+                    ))
                 specialist = SpecialistAgent(
                     specialist_type=delegation.specialist_type,
                     llm=self.llm,
@@ -195,7 +209,11 @@ class ManagerAgent(BaseAgent):
                     results.append(f"[{delegation.specialist_type}]: {sub_state.final_answer}")
                 state.history.extend(sub_state.history)
             else:
-                loop = ReActLoop(self.llm, self.registry, self.memory, self.config)
+                loop = ReActLoop(
+                    self.llm, self.registry, self.memory, self.config,
+                    hooks=self._hooks,
+                    stream_callback=self._stream_callback,
+                )
                 sub_plan = Plan(goal=step_description, steps=[step_description])
                 context_prefix = "\n".join(results)
                 sub_task = f"{step_description}\n\nPrevious results:\n{context_prefix}" if context_prefix else step_description
