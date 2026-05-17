@@ -82,16 +82,23 @@ class ReActLoop:
         self._memory = memory_manager
         self._config = config
 
-    async def run(self, task: str, plan: Plan, state: AgentState) -> AgentState:
+    async def run(
+        self,
+        task: str,
+        plan: Plan,
+        state: AgentState,
+        system_prefix: str = "",
+    ) -> AgentState:
         state.status = "running"
 
         # Retrieve memory context once at the start
         memory_context = await self._memory.get_context_for_task(task)
 
-        system_prompt = REACT_SYSTEM_PROMPT.format(
+        base_prompt = REACT_SYSTEM_PROMPT.format(
             tool_descriptions=self._registry.as_llm_tools_schema(),
             memory_context=memory_context or "No relevant past context.",
         )
+        system_prompt = f"{system_prefix}\n\n{base_prompt}" if system_prefix else base_prompt
 
         wm = self._memory.working_memory
         wm.clear()

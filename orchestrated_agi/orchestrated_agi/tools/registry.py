@@ -27,7 +27,7 @@ class ToolRegistry:
         self._tools[name] = tool
         logger.debug("Registered tool: %s", name)
 
-    def register_function(self, fn: Callable, spec: ToolSpec) -> None:
+    def register_function(self, fn: Callable, spec: ToolSpec, overwrite: bool = False) -> None:
         """Wrap an async (or sync) callable as a Tool and register it."""
 
         class FunctionTool(Tool):
@@ -47,7 +47,7 @@ class ToolRegistry:
                 return ToolResult(success=False, output="", error=str(e))
 
         FunctionTool.execute = _execute
-        self.register(FunctionTool())
+        self.register(FunctionTool(), overwrite=overwrite)
 
     def get(self, name: str) -> Tool:
         if name not in self._tools:

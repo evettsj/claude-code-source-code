@@ -57,6 +57,12 @@ class OrchestratorConfig(BaseSettings):
     max_react_steps: int = 15
     max_plan_depth: int = 3
     enable_self_improvement: bool = True
+    # Tree-of-Thought planner
+    use_tot_planner: bool = False
+    tot_breadth: int = 3
+    # Reflexion-style self-correction
+    max_reflexion_attempts: int = 0   # 0 = disabled; set to 1-3 to enable
+    reflexion_score_threshold: float = 0.4
 
 
 class LoggingConfig(BaseSettings):
